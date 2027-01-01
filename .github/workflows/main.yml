@@ -8,14 +8,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: OpenMiuiHome
+      - uses: actions/checkout@v4
+        with:
+          repository: NEORUAA/Glasmio
+          path: Glasmio
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
       - name: Build Standalone APK
+        working-directory: OpenMiuiHome
         run: ./gradlew :app:assembleStandaloneDebug
       - uses: actions/upload-artifact@v4
         with:
           name: OpenMiuiHome-Standalone
-          path: app/build/outputs/apk/standalone/debug/*.apk
+          path: OpenMiuiHome/app/build/outputs/apk/standalone/debug/*.apk
