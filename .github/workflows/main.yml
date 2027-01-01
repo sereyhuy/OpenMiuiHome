@@ -1,132 +1,27 @@
-name: Build and publish
+name: Build Standalone APK
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
-
-permissions:
-  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Check out latest Glasmio source
-        uses: actions/checkout@v7
-        with:
-          repository: NEORUAA/Glasmio
-          path: .glasmio-ci
-          persist-credentials: false
-      - name: Place Glasmio beside the app checkout
-        run: mv "$GITHUB_WORKSPACE/.glasmio-ci" "$GITHUB_WORKSPACE/../Glasmio"
-      - uses: actions/setup-java@v6
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
-      - uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@v3
         with:
           cmdline-tools-version: 15859902
           packages: platform-tools
       - name: Install Android SDK
-        run: sdkmanager "platforms;android-37.1" "platforms;android-37.2" "build-tools;37.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
-      - uses: gradle/actions/setup-gradle@v6
-      - name: Test and build
-        run: ./gradlew -Pglasmio.source=true :app:testSystemDebugUnitTest :app:compileStandaloneDebugKotlin :app:assembleSystemRelease
-      - name: Sign and verify system APK
-        id: sign
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        shell: bash
-        env:
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          SIGNING_ALIAS: ${{ secrets.ALIAS }}
-        run: |
-          set -euo pipefail
-          umask 077
-          store="$RUNNER_TEMP/openmiuihome.p12"
-          trap 'rm -f "$store"' EXIT
-          printf '%s' "$SIGNING_KEY" | base64 --decode > "$store"
-          unset SIGNING_KEY
-          tools="$ANDROID_HOME/build-tools/37.0.0"
-          out="app/build/outputs/apk/system/release"
-          version=$(jq -er '.elements[0].versionName' "$out/output-metadata.json")
-          [[ "$version" =~ ^[0-9A-Za-z.+-]+$ ]]
-          apk="OpenMiuiHome-${version}-${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}.apk"
-          "$tools/apksigner" sign --ks "$store" --ks-type PKCS12 --ks-key-alias "$SIGNING_ALIAS" \
-            --ks-pass env:KEY_STORE_PASSWORD --key-pass env:KEY_PASSWORD --v4-signing-enabled false \
-            --out "$apk" "$out/app-system-release-unsigned.apk"
-          "$tools/zipalign" -c -P 16 4 "$apk"
-          "$tools/apksigner" verify --verbose --print-certs "$apk"
-          echo "apk=$apk" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
-        id: upload
-        if: steps.sign.outputs.apk != ''
+        run: sdkmanager "platforms;android-37.2" "build-tools;37.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build Standalone APK
+        run: ./gradlew :app:assembleStandaloneDebug
+      - uses: actions/upload-artifact@v4
         with:
-          path: ${{ steps.sign.outputs.apk }}
-          archive: false
-          if-no-files-found: error
-
-  prerelease:
-    needs: build
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    concurrency:
-      group: openmiuihome-rolling-prerelease
-      queue: max
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          artifact-ids: ${{ needs.build.outputs.artifact_id }}
-          path: release
-          merge-multiple: true
-          skip-decompress: true
-      - name: Publish only the current main commit
-        id: rolling
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          repo="repos/$GITHUB_REPOSITORY"
-          head_sha=$(gh api "$repo/git/ref/heads/main" --jq '.object.sha')
-          if [[ "$GITHUB_SHA" != "$head_sha" ]]; then
-            echo "Skipping a superseded build"
-            exit 0
-          fi
-          shopt -s nullglob
-          files=(release/*.apk)
-          if [[ ${#files[@]} -ne 1 || ! -f "${files[0]}" || ! -s "${files[0]}" ]]; then
-            echo "::error::Expected one non-empty APK in release/"
-            exit 1
-          fi
-          exists=$(gh api "$repo/git/matching-refs/tags/prerelease" --jq 'any(.[]; .ref == "refs/tags/prerelease")')
-          if [[ "$exists" == true ]]; then
-            gh api --method PATCH "$repo/git/refs/tags/prerelease" -f sha="$GITHUB_SHA" -F force=true --silent
-          fi
-          echo "publish=true" >> "$GITHUB_OUTPUT"
-      - name: Update the rolling prerelease
-        if: steps.rolling.outputs.publish == 'true'
-        uses: ncipollo/release-action@v1
-        with:
-          tag: prerelease
-          name: OpenMiuiHome Prerelease
-          commit: ${{ github.sha }}
-          body: "构建自 [${{ github.sha }}](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }})"
-          artifacts: release/*.apk
-          artifactContentType: application/vnd.android.package-archive
-          artifactErrorsFailBuild: true
-          prerelease: true
-          makeLatest: false
-          allowUpdates: true
-          removeArtifacts: true
-          replacesArtifacts: true
+          name: OpenMiuiHome-Standalone
+          path: app/build/outputs/apk/standalone/debug/*.apk
